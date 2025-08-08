@@ -1,0 +1,101 @@
+Написать скрипт на bash для мониторинга процесса test в среде linux. Скрипт должен отвечать следующим требованиям:
+    1. Запускаться при запуске системы (предпочтительно написать юнит systemd в дополнение к скрипту)
+    2.  Отрабатывать каждую минуту
+    3.  Если процесс запущен, то стучаться(по https) на https://test.com/monitoring/test/api
+    4.  Если процесс был перезапущен, писать в лог /var/log/monitoring.log (если процесс не запущен, то ничего не делать) 
+    5.  Если сервер мониторинга не доступен, так же писать в лог.
+Вот скрипт на bash для мониторинга процесса test в Linux, соответствующий вашим требованиям, а также юнит systemd для его запуска.
+
+1. Скрипт мониторинга (/usr/local/bin/monitor_test.sh):
+bash
+#!/bin/bash
+
+# Лог-файл
+LOG_FILE="/var/log/monitoring.log"
+# URL для мониторинга
+MONITORING_URL="https://test.com/monitoring/test/api"
+# Имя процесса
+PROCESS_NAME="test"
+
+# Функция для логирования
+log_message() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
+}
+
+# Проверяем, запущен ли процесс
+if pgrep -x "$PROCESS_NAME" >/dev/null; then
+    # Процесс запущен, проверяем доступность сервера мониторинга
+    if curl -s -I --connect-timeout 5 "$MONITORING_URL" | grep -q "HTTP/.*200"; then
+        # Сервер доступен, отправляем запрос
+        curl -s -o /dev/null "$MONITORING_URL"
+    else
+        # Сервер недоступен, логируем
+        log_message "Monitoring server is unreachable"
+    fi
+
+    # Проверяем, был ли процесс перезапущен (сравниваем текущий PID с сохранённым)
+    CURRENT_PID=$(pgrep -x "$PROCESS_NAME")
+    LAST_PID_FILE="/tmp/last_${PROCESS_NAME}_pid"
+
+    if [ -f "$LAST_PID_FILE" ]; then
+        LAST_PID=$(cat "$LAST_PID_FILE")
+        if [ "$CURRENT_PID" != "$LAST_PID" ]; then
+            log_message "Process $PROCESS_NAME was restarted (old PID: $LAST_PID, new PID: $CURRENT_PID)"
+        fi
+    fi
+
+    # Сохраняем текущий PID
+    echo "$CURRENT_PID" > "$LAST_PID_FILE"
+fi
+Сделайте скрипт исполняемым:
+
+bash
+sudo chmod +x /usr/local/bin/monitor_test.sh
+2. Юнит systemd (/etc/systemd/system/monitor_test.service):
+ini
+[Unit]
+Description=Monitoring script for test process
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/monitor_test.sh
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+3. Таймер systemd для запуска каждую минуту (/etc/systemd/system/monitor_test.timer):
+ini
+[Unit]
+Description=Run monitor_test every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+4. Настройка и запуск:
+Создайте лог-файл:
+
+bash
+sudo touch /var/log/monitoring.log
+sudo chown root:root /var/log/monitoring.log
+sudo chmod 644 /var/log/monitoring.log
+Обновите systemd и включите службы:
+
+bash
+sudo systemctl daemon-reload
+sudo systemctl enable monitor_test.service
+sudo systemctl enable monitor_test.timer
+sudo systemctl start monitor_test.timer
+Проверка работы:
+Проверьте статус таймера:
+
+bash
+systemctl status monitor_test.timer
+Проверьте логи:
+
+bash
+tail -f /var/log/monitoring.log
